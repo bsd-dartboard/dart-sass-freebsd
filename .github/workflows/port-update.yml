@@ -1,0 +1,571 @@
+# Turn a sass release on pub.dev into a textproc/dart-sass update (or, while
+# the port isn't in the ports tree yet, a new version of the new-port diff),
+# tested, as a pull request.
+#
+# update:    tools/sass-info.py sets DISTVERSION and SASS_PROTOCOL_VERSION
+#            (from upstream's Homebrew formula); in a FreeBSD VM,
+#            make makesum pub-deps makesum re-resolves the Dart dependencies,
+#            portlint runs, and the ports patch is made with git
+#            format-patch against ports main.
+# testport:  poudriere testport in a 15.1 and a 14.5 jail, in parallel, with
+#            lang/dart and the other dependencies from FreeBSD's packages
+#            (-b latest).
+# spec:      builds and installs the port in a 15.1 VM, checks the version
+#            and the embedded protocol, compiles Bootstrap, and runs
+#            sass-spec at the release's commit, compared with
+#            .github/spec/known-failures.txt.
+# pr:        publishes the ports patch as a release of this repository,
+#            pushes update/<version> and opens (or updates) the pull request
+#            with the results and a draft for Bugzilla.
+#
+# Started by check.yml when pub.dev has a newer sass, or by hand.
+name: Port update
+
+run-name: Port update ${{ inputs.version }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: sass version on pub.dev (e.g. 1.108.2)
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: port-update-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  VERSION: ${{ inputs.version }}
+  BRANCH: update/${{ inputs.version }}
+  # The new-port bug, used for the Bugzilla draft while the port isn't in
+  # the ports tree.
+  NEW_PORT_BUG: "299287"
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      old_version: ${{ steps.set.outputs.old_version }}
+      old_protocol: ${{ steps.set.outputs.old_protocol }}
+      protocol: ${{ steps.set.outputs.protocol }}
+      spec_rev: ${{ steps.set.outputs.spec_rev }}
+      language_rev: ${{ steps.set.outputs.language_rev }}
+      sdk_min: ${{ steps.set.outputs.sdk_min }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set the version
+        id: set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          # The dependencies before the update, to count what changed.
+          grep -oE '[A-Za-z0-9_]+-[0-9][^ \\]*' textproc/dart-sass/Makefile.pubs | sort > pubs.old
+          # Its key=value outputs also go to port-info.env, for the VM steps.
+          python3 -I tools/sass-info.py set "$VERSION" | tee port-info.env
+          git diff --stat
+
+      - name: Start the FreeBSD VM
+        timeout-minutes: 30
+        uses: vmactions/freebsd-vm@v1.6.0
+        with:
+          release: "15.1-zfs"
+          usesh: true
+          sync: rsync
+          copyback: false
+          envs: VERSION
+          # The same prepare script in every job (keep them identical), so
+          # they all restore one cached image. lang/dart is only in the
+          # latest packages, not quarterly.
+          cache-after-prepare: true
+          cache-after-prepare-key-suffix: pkgs-2026-12
+          prepare: |
+            sed -i '' 's|/quarterly"|/latest"|' /etc/pkg/FreeBSD.conf
+            pkg update -f
+            pkg install -y poudriere git portlint dart node npm
+            cat > /usr/local/etc/poudriere.conf <<'EOF'
+            ZPOOL=zroot
+            BASEFS=/usr/local/poudriere
+            FREEBSD_HOST=https://download.FreeBSD.org
+            RESOLV_CONF=/etc/resolv.conf
+            DISTFILES_CACHE=/usr/local/poudriere/distfiles
+            USE_TMPFS=wrkdir
+            ALLOW_MAKE_JOBS=yes
+            EOF
+            poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64 -m http
+            poudriere jail -c -j 145amd64 -v 14.5-RELEASE -a amd64 -m http
+          run: |
+            set -eu
+            git clone -q --depth 1 https://github.com/freebsd/freebsd-ports.git "$HOME/ports"
+            echo "ports tree: $(git -C "$HOME/ports" log -1 --format='%h %cs')"
+            # What the ports tree has, before textproc/dart-sass is copied in.
+            {
+              [ -d "$HOME/ports/textproc/dart-sass" ] && echo "in_tree=true" || echo "in_tree=false"
+              echo "tree_dart=$(make -C "$HOME/ports/lang/dart" -V DISTVERSION)"
+            } | tee "$HOME/tree-info.env"
+
+      - name: Update the dependencies, portlint
+        timeout-minutes: 30
+        shell: freebsd {0}
+        run: |
+          set -eu
+          P=$HOME/ports
+          D=$P/textproc/dart-sass
+          rm -rf "$D" && cp -R textproc/dart-sass "$D"
+          mkdir -p "$HOME/distfiles"
+          export PORTSDIR=$P DISTDIR=$HOME/distfiles
+          make -C "$D" BATCH=yes makesum pub-deps makesum > pub-deps.log 2>&1 ||
+              { tail -40 pub-deps.log; exit 1; }
+          tail -5 pub-deps.log
+          make -C "$D" clean > /dev/null
+          cp "$D/Makefile.pubs" "$D/distinfo" textproc/dart-sass/
+          cp "$D/files/pubspec.lock" textproc/dart-sass/files/
+          portlint -AC "$D" > portlint.txt 2>&1 || true
+          cat portlint.txt
+
+      # The Bugzilla attachment, made the way tools/fbsd-format-patch.sh
+      # does on a FreeBSD machine: a git format-patch against the tip of
+      # ports main (git.FreeBSD.org), committed as the maintainer. While the
+      # port isn't in the tree, it is the new-port diff (with textproc/Makefile).
+      - name: Ports patch
+        timeout-minutes: 20
+        shell: freebsd {0}
+        run: |
+          set -eu
+          . ./port-info.env
+          . "$HOME/tree-info.env"
+          # Dependencies that changed: in the new list but not the old one.
+          grep -oE '[A-Za-z0-9_]+-[0-9][^ \\]*' textproc/dart-sass/Makefile.pubs | sort > pubs.new
+          changed=$(comm -13 pubs.old pubs.new | wc -l | tr -d ' ')
+          total=$(wc -l < pubs.new | tr -d ' ')
+          {
+            echo "pubs_changed=$changed"
+            echo "pubs_total=$total"
+            echo "in_tree=$in_tree"
+            echo "tree_dart=$tree_dart"
+          } >> port-info.env
+          if [ "$in_tree" = true ]; then
+            {
+              echo "textproc/dart-sass: Update to $VERSION"
+              echo
+              echo "Changes: https://github.com/sass/dart-sass/blob/$VERSION/CHANGELOG.md"
+              echo
+              if [ "$protocol" != "$old_protocol" ]; then
+                echo "- Embedded Sass protocol $old_protocol -> $protocol"
+              fi
+              echo "- Re-resolve the Dart dependencies ($changed of $total changed)"
+            } > commit-msg.txt
+          else
+            { echo "textproc/dart-sass: New port"; echo; cat textproc/dart-sass/pkg-descr; } > commit-msg.txt
+          fi
+          cat commit-msg.txt
+          W=$HOME/fp
+          rm -rf "$W" && mkdir -p "$W/ports" "$W/out"
+          git -C "$W/ports" init -q
+          git -C "$W/ports" remote add origin https://git.FreeBSD.org/ports.git
+          git -C "$W/ports" fetch -q --depth 1 --filter=blob:none origin main
+          git -C "$W/ports" sparse-checkout set --no-cone /textproc/dart-sass/ /textproc/Makefile
+          git -C "$W/ports" checkout -q FETCH_HEAD
+          rm -rf "$W/ports/textproc/dart-sass" && cp -R textproc/dart-sass "$W/ports/textproc/dart-sass"
+          if ! grep -q '^    SUBDIR += dart-sass$' "$W/ports/textproc/Makefile"; then
+            LC_ALL=C awk -v n=dart-sass '
+              /^    SUBDIR \+= / && !done && $3 > n { print "    SUBDIR += " n; done = 1 }
+              { print }' "$W/ports/textproc/Makefile" > "$W/Makefile.new"
+            mv "$W/Makefile.new" "$W/ports/textproc/Makefile"
+          fi
+          if grep -rlI "$(printf '\r')" "$W/ports/textproc/dart-sass" commit-msg.txt; then
+            echo "CR in the port or the commit message" >&2; exit 1
+          fi
+          git -C "$W/ports" add -A textproc
+          git -C "$W/ports" -c user.name=Pattems -c user.email=patrick@crandol.com commit -q -F "$PWD/commit-msg.txt"
+          git -C "$W/ports" format-patch -q -1 -o "$W/out"
+          echo "base=$(git -C "$W/ports" rev-parse --short=12 HEAD~1)" >> port-info.env
+          git -C "$W/ports" show --stat HEAD | tail -12
+          cp "$W/out"/*.patch .
+
+      - name: Fetch the updated port
+        if: always()
+        run: |
+          rsync -a --delete -e ssh "freebsd:$GITHUB_WORKSPACE/textproc/dart-sass/" textproc/dart-sass/ || true
+          for f in pub-deps.log portlint.txt commit-msg.txt port-info.env; do
+            scp -q "freebsd:$GITHUB_WORKSPACE/$f" . 2>/dev/null || echo "no $f"
+          done
+          scp -q "freebsd:$GITHUB_WORKSPACE/0001-*.patch" . 2>/dev/null || echo "no patch"
+          git status --short
+
+      - name: Check the lockfile against distinfo, and lang/dart
+        run: |
+          set -eu
+          python3 -I tools/sass-info.py verify
+          . ./port-info.env
+          if [ "$(printf '%s\n%s\n' "$sdk_min" "$tree_dart" | sort -V | head -1)" != "$sdk_min" ]; then
+            echo "::warning::sass $VERSION needs Dart $sdk_min; the ports tree has lang/dart $tree_dart"
+            echo "dart_ok=false" >> port-info.env
+          else
+            echo "dart_ok=true" >> port-info.env
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: port
+          path: |
+            textproc/dart-sass/
+            pub-deps.log
+            portlint.txt
+            commit-msg.txt
+            port-info.env
+            0001-*.patch
+          if-no-files-found: ignore
+
+  testport:
+    needs: update
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        jail: ["151amd64", "145amd64"]
+    env:
+      JAIL: ${{ matrix.jail }}
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: port
+
+      - name: Start the FreeBSD VM
+        timeout-minutes: 45
+        uses: vmactions/freebsd-vm@v1.6.0
+        with:
+          release: "15.1-zfs"
+          usesh: true
+          sync: rsync
+          copyback: false
+          envs: VERSION JAIL
+          cache-after-prepare: true
+          cache-after-prepare-key-suffix: pkgs-2026-12
+          prepare: |
+            sed -i '' 's|/quarterly"|/latest"|' /etc/pkg/FreeBSD.conf
+            pkg update -f
+            pkg install -y poudriere git portlint dart node npm
+            cat > /usr/local/etc/poudriere.conf <<'EOF'
+            ZPOOL=zroot
+            BASEFS=/usr/local/poudriere
+            FREEBSD_HOST=https://download.FreeBSD.org
+            RESOLV_CONF=/etc/resolv.conf
+            DISTFILES_CACHE=/usr/local/poudriere/distfiles
+            USE_TMPFS=wrkdir
+            ALLOW_MAKE_JOBS=yes
+            EOF
+            poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64 -m http
+            poudriere jail -c -j 145amd64 -v 14.5-RELEASE -a amd64 -m http
+          run: |
+            set -eu
+            # After the jails: their dataset is mounted over /usr/local/poudriere.
+            mkdir -p /usr/local/poudriere/distfiles
+            git clone -q --depth 1 https://github.com/freebsd/freebsd-ports.git "$HOME/ports"
+            echo "ports tree: $(git -C "$HOME/ports" log -1 --format='%h %cs')"
+            rm -rf "$HOME/ports/textproc/dart-sass" && cp -R textproc/dart-sass "$HOME/ports/textproc/dart-sass"
+            poudriere ports -c -p ci -m null -M "$HOME/ports"
+
+      - name: poudriere testport (${{ matrix.jail }})
+        timeout-minutes: 90
+        shell: freebsd {0}
+        run: |
+          set -eu
+          t0=$(date +%s)
+          rc=0
+          poudriere testport -j "$JAIL" -p ci -b latest -o textproc/dart-sass > testport.log 2>&1 || rc=$?
+          L=$(ls -d /usr/local/poudriere/data/logs/bulk/$JAIL-ci/latest/logs 2>/dev/null || true)
+          [ -n "$L" ] && cp "$L"/dart-sass-*.log port-build.log 2>/dev/null || true
+          {
+            echo "$JAIL: poudriere testport exit $rc after $(( ($(date +%s) - t0) / 60 )) min"
+            grep -E 'Warning:|Error:|=> |check-plist|stage-qa|^dart-[0-9]' port-build.log 2>/dev/null | grep -v '^=> SHA256' | tail -15 || true
+          } | tee result.txt
+          tail -15 testport.log
+          [ $rc -eq 0 ]
+
+      - name: Fetch the results
+        if: always()
+        run: |
+          for f in testport.log port-build.log result.txt; do
+            scp -q "freebsd:$GITHUB_WORKSPACE/$f" "${{ matrix.jail }}-$f" 2>/dev/null || echo "no $f"
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: testport-${{ matrix.jail }}
+          path: ${{ matrix.jail }}-*
+          if-no-files-found: ignore
+
+  spec:
+    needs: update
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    outputs:
+      headline: ${{ steps.compare.outputs.headline }}
+      new: ${{ steps.compare.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: |
+            tools
+            .github/spec
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: port
+
+      - name: Start the FreeBSD VM
+        timeout-minutes: 45
+        uses: vmactions/freebsd-vm@v1.6.0
+        with:
+          release: "15.1-zfs"
+          usesh: true
+          sync: rsync
+          copyback: false
+          mem: 8192
+          envs: VERSION
+          cache-after-prepare: true
+          cache-after-prepare-key-suffix: pkgs-2026-12
+          prepare: |
+            sed -i '' 's|/quarterly"|/latest"|' /etc/pkg/FreeBSD.conf
+            pkg update -f
+            pkg install -y poudriere git portlint dart node npm
+            cat > /usr/local/etc/poudriere.conf <<'EOF'
+            ZPOOL=zroot
+            BASEFS=/usr/local/poudriere
+            FREEBSD_HOST=https://download.FreeBSD.org
+            RESOLV_CONF=/etc/resolv.conf
+            DISTFILES_CACHE=/usr/local/poudriere/distfiles
+            USE_TMPFS=wrkdir
+            ALLOW_MAKE_JOBS=yes
+            EOF
+            poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64 -m http
+            poudriere jail -c -j 145amd64 -v 14.5-RELEASE -a amd64 -m http
+          run: |
+            set -eu
+            git clone -q --depth 1 https://github.com/freebsd/freebsd-ports.git "$HOME/ports"
+            rm -rf "$HOME/ports/textproc/dart-sass" && cp -R textproc/dart-sass "$HOME/ports/textproc/dart-sass"
+
+      - name: Build and install the port
+        timeout-minutes: 30
+        shell: freebsd {0}
+        run: |
+          set -eu
+          mkdir -p "$HOME/distfiles"
+          export PORTSDIR=$HOME/ports DISTDIR=$HOME/distfiles
+          echo "lang/dart: $(pkg query %v dart)"
+          make -C "$HOME/ports/textproc/dart-sass" BATCH=yes install clean > build.log 2>&1 ||
+              { tail -40 build.log; exit 1; }
+          tail -5 build.log
+
+      - name: Runtime checks
+        timeout-minutes: 15
+        shell: freebsd {0}
+        run: |
+          set -u
+          . ./port-info.env
+          rc=0
+          (
+            set -e
+            v=$(sass --version)
+            echo "sass --version: $v"
+            [ "$v" = "$VERSION" ]
+            e=$(sass --embedded --version)
+            echo "sass --embedded --version: $e"
+            echo "$e" | grep -q "\"protocolVersion\": *\"$protocol\""
+            printf '@use "sass:math";\n$x: 2px;\n.a { b: math.div($x, 2) * 3; .c { d: e; } }\n' |
+                sass --stdin --style=compressed
+            mkdir -p "$HOME/bs" && cd "$HOME/bs"
+            npm pack -s bootstrap@5 > /dev/null && tar -xzf bootstrap-*.tgz
+            t0=$(date +%s)
+            sass --quiet --no-source-map package/scss/bootstrap.scss bootstrap.css
+            echo "Bootstrap $(sed -n 's/.*"version": "\(.*\)".*/\1/p' package/package.json): $(wc -c < bootstrap.css | tr -d ' ') bytes of CSS in $(( $(date +%s) - t0 )) s"
+          ) > runtime.txt 2>&1 || rc=$?
+          cat runtime.txt
+          exit $rc
+
+      - name: sass-spec
+        timeout-minutes: 60
+        shell: freebsd {0}
+        run: |
+          set -eu
+          . ./port-info.env
+          S=$HOME/sass-spec
+          git clone -q https://github.com/sass/sass-spec.git "$S"
+          git -C "$S" checkout -q "$spec_rev"
+          echo "sass-spec at $(git -C "$S" log -1 --format='%h %cs')"
+          cd "$S" && npm ci --no-audit --no-fund > "$GITHUB_WORKSPACE/npm.log" 2>&1 ||
+              { tail -30 "$GITHUB_WORKSPACE/npm.log"; exit 1; }
+          t0=$(date +%s)
+          npm run sass-spec -- --command /usr/local/bin/sass --impl dart-sass \
+              < /dev/null > "$GITHUB_WORKSPACE/sass-spec.log" 2>&1 || true
+          echo "sass-spec took $(( $(date +%s) - t0 )) s"
+          grep -E '^[0-9]+ runs, ' "$GITHUB_WORKSPACE/sass-spec.log" || tail -20 "$GITHUB_WORKSPACE/sass-spec.log"
+
+      - name: Fetch the results
+        if: always()
+        run: |
+          for f in build.log runtime.txt npm.log sass-spec.log; do
+            scp -q "freebsd:$GITHUB_WORKSPACE/$f" . 2>/dev/null || echo "no $f"
+          done
+
+      - name: Compare with the known failures
+        id: compare
+        run: |
+          set -u
+          rc=0
+          python3 -I tools/spec-compare.py sass-spec.log .github/spec/known-failures.txt spec-summary.md || rc=$?
+          echo "headline=$(sed -n '3p' spec-summary.md)" >> "$GITHUB_OUTPUT"
+          cat spec-summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: spec
+          path: |
+            build.log
+            runtime.txt
+            npm.log
+            sass-spec.log
+            spec-summary.md
+          if-no-files-found: ignore
+
+  pr:
+    needs: [update, testport, spec]
+    if: always() && needs.update.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v7
+        with:
+          path: results
+
+      - name: Publish the ports patch
+        id: patch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          f=$(ls results/port/0001-*.patch 2>/dev/null | head -1)
+          [ -n "$f" ] || { echo "no ports patch"; exit 0; }
+          files="$f"
+          [ -f results/spec/spec-summary.md ] && files="$files results/spec/spec-summary.md"
+          for attempt in 1 2 3; do
+            if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+              gh release upload "$VERSION" --repo "$GITHUB_REPOSITORY" --clobber $files && break
+            else
+              gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target main \
+                  --title "dart-sass $VERSION" \
+                  --notes "The ports patch for textproc/dart-sass $VERSION, made by $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID." \
+                  $files && break
+            fi
+            sleep 60
+            for id in $(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.draft and .tag_name == \"$VERSION\") | .id"); do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" || true
+            done
+            [ $attempt -lt 3 ] || exit 1
+          done
+          echo "name=$(basename "$f")" >> "$GITHUB_OUTPUT"
+
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLD: ${{ needs.update.outputs.old_version }}
+          TESTPORT: ${{ needs.testport.result }}
+          SPEC: ${{ needs.spec.result }}
+          SPEC_HEADLINE: ${{ needs.spec.outputs.headline }}
+          PATCH_NAME: ${{ steps.patch.outputs.name }}
+        run: |
+          set -eu
+          # The updated port from the update job, on top of the current main
+          # (a branch from an older main would carry older workflow files,
+          # which this token may not push).
+          git fetch -q origin main
+          git checkout -q -B "$BRANCH" FETCH_HEAD
+          rm -rf textproc/dart-sass && cp -R results/port/textproc/dart-sass textproc/dart-sass
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A textproc/dart-sass
+          git commit -q -m "textproc/dart-sass: Update to $VERSION"
+          git push -q -f origin "$BRANCH"
+          . results/port/port-info.env
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          rel_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$VERSION"
+          [ "$TESTPORT" = success ] && check="passed on 15.1 and 14.5" || check="**FAILED** (see the results below and the run)"
+          [ "$SPEC" = success ] && spec_check="no new failures" || spec_check="**new failures or not run** (see below)"
+          if [ -n "$PATCH_NAME" ]; then
+            patch_line="[$PATCH_NAME]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$VERSION/$PATCH_NAME), against ports main $base"
+          else
+            patch_line="no ports patch (the update job failed before making it)"
+          fi
+          [ "$protocol" = "$old_protocol" ] && proto_line="unchanged ($protocol)" || proto_line="$old_protocol -> $protocol"
+          [ "$dart_ok" = true ] && dart_line="lang/dart $tree_dart in the tree meets sass's Dart $sdk_min." || dart_line="**sass needs Dart $sdk_min; the tree has lang/dart $tree_dart.**"
+          {
+            echo "Port update from $OLD to $VERSION, made by [port-update.yml]($run_url)."
+            echo
+            echo "- Embedded protocol: $proto_line (sass/sass \`${language_rev%${language_rev#????????????}}\`, from upstream's Homebrew formula)."
+            echo "- Dart dependencies re-resolved: $pubs_changed of $pubs_total changed; lockfile hashes match distinfo."
+            echo "- $dart_line"
+            echo "- \`poudriere testport -b latest\`: $check"
+            echo "- sass-spec (\`${spec_rev%${spec_rev#????????????}}\`, the last commit before the release): $spec_check"
+            echo
+            echo '```'
+            cat results/testport-*/*-result.txt 2>/dev/null || echo "no testport results"
+            echo
+            cat results/spec/runtime.txt 2>/dev/null || echo "no runtime checks"
+            echo
+            echo "portlint -AC:"
+            cat results/port/portlint.txt 2>/dev/null || echo "no portlint output"
+            echo '```'
+            echo
+            echo "### Draft for Bugzilla"
+            echo
+            if [ "$in_tree" = true ]; then
+              echo "- **Summary:** textproc/dart-sass: Update to $VERSION"
+              echo "- **Attachment:** $patch_line (git format-patch made on FreeBSD)"
+              echo "- **Attachment description:** textproc/dart-sass: Update to $VERSION (git format-patch)"
+              echo
+              echo '```'
+              echo "Update to $VERSION."
+              echo
+              sed -n '3,$p' results/port/commit-msg.txt
+            else
+              echo "- **Bug:** $NEW_PORT_BUG (the port isn't in the tree yet): new attachment, obsoleting the previous diff"
+              echo "- **Attachment:** $patch_line (git format-patch made on FreeBSD, adds the port and its textproc/Makefile entry)"
+              echo "- **Attachment description:** New port textproc/dart-sass $VERSION (git format-patch against main)"
+              echo
+              echo '```'
+              echo "Updated to $VERSION (attached, as a git format-patch against main)."
+              echo
+              echo "- Embedded Sass protocol: $proto_line"
+              echo "- Dart dependencies re-resolved: $pubs_changed of $pubs_total changed"
+            fi
+            echo
+            echo "Tested: poudriere testport on 15.1-RELEASE and 14.5-RELEASE amd64,"
+            echo "with lang/dart $tree_dart from the packages ($run_url)."
+            echo "sass-spec at the release's commit, against the installed sass:"
+            echo "$SPEC_HEADLINE" | sed 's/\*\*//g'
+            echo "The known failures are listed and explained at"
+            echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/.github/spec/known-failures.txt"
+            echo '```'
+            echo
+            cat results/spec/spec-summary.md 2>/dev/null || echo "No sass-spec results."
+          } > pr-body.md
+          if gh pr view "$BRANCH" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh pr edit "$BRANCH" --repo "$GITHUB_REPOSITORY" --body-file pr-body.md
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+                --title "textproc/dart-sass: Update to $VERSION" --body-file pr-body.md
+          fi

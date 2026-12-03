@@ -1,0 +1,50 @@
+# Daily: if pub.dev has a stable sass newer than the port, start
+# port-update.yml for it. A version whose port update already ran isn't
+# started again: if that run failed, this check fails every day until
+# port-update.yml is rerun by hand after fixing what failed.
+name: Check
+
+on:
+  schedule:
+    - cron: "23 7 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Find a newer sass
+        id: next
+        run: python3 -I tools/sass-info.py next
+
+      - name: Start its port update
+        if: steps.next.outputs.target != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ steps.next.outputs.target }}
+        run: |
+          set -eu
+          runs=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow port-update.yml --limit 200 \
+              --json displayTitle,status,conclusion \
+              --jq ".[] | select(.displayTitle == \"Port update $TARGET\") | .status + \"/\" + .conclusion")
+          case "$runs" in
+          "") ;;
+          *success*)
+            echo "Port update $TARGET already ran; its pull request is waiting." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0 ;;
+          *queued*|*in_progress*|*waiting*|*pending*)
+            echo "Port update $TARGET is running." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0 ;;
+          *)
+            echo "::error::Port update $TARGET already ran and failed; rerun port-update.yml by hand after fixing it."
+            exit 1 ;;
+          esac
+          gh workflow run port-update.yml --repo "$GITHUB_REPOSITORY" -f version="$TARGET"
+          echo "Started the port update for $TARGET." | tee -a "$GITHUB_STEP_SUMMARY"

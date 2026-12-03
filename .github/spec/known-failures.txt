@@ -1,0 +1,3 @@
+# sass-spec tests that fail on FreeBSD for known reasons. A "# reason" line
+# applies to the paths after it. spec-compare.py reports any other failure
+# as new.

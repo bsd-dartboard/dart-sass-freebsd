@@ -1,0 +1,45 @@
+# dart-sass-freebsd
+
+The FreeBSD port of [Dart Sass](https://sass-lang.com/dart-sass/),
+[`textproc/dart-sass`](textproc/dart-sass/), and the automation that keeps it
+up to date. The port builds `sass` as a native executable with
+[lang/dart](https://github.com/bsd-dartboard/dart-sdk-freebsd).
+
+The repository has the ports tree layout, so it can be used as a poudriere
+overlay.
+
+## How updates work
+
+1. [`check.yml`](.github/workflows/check.yml) runs daily. When pub.dev has a
+   stable sass newer than the port, it starts the port update. If an earlier
+   port update for that version failed, the check fails instead, every day,
+   until the update is rerun by hand.
+2. [`port-update.yml`](.github/workflows/port-update.yml):
+   - sets `DISTVERSION`, and `SASS_PROTOCOL_VERSION` from the sass/sass
+     revision upstream's Homebrew formula pins for the release
+     ([`tools/sass-info.py`](tools/sass-info.py));
+   - re-resolves the Dart dependencies (`make makesum pub-deps makesum`) in a
+     FreeBSD VM and checks the lockfile hashes against distinfo;
+   - runs `poudriere testport -b latest` in 15.1 and 14.5 jails;
+   - installs the port, checks the version and the embedded protocol,
+     compiles Bootstrap, and runs [sass-spec](https://github.com/sass/sass-spec)
+     at the last commit before the release, compared with
+     [`known-failures.txt`](.github/spec/known-failures.txt)
+     ([`tools/spec-compare.py`](tools/spec-compare.py));
+   - makes the ports patch with `git format-patch` against ports main and
+     publishes it as a release named after the version;
+   - opens a pull request with the results and a draft for Bugzilla.
+3. The maintainer reviews the pull request, files the patch on Bugzilla, and
+   merges it.
+
+While the port isn't in the ports tree, the patch is the new-port diff
+(with the `textproc/Makefile` entry) for
+[bug 299287](https://bugs.freebsd.org/bugzilla/show_bug.cgi?id=299287).
+
+## Updating by hand
+
+```sh
+python3 tools/sass-info.py set 1.108.2   # DISTVERSION, SASS_PROTOCOL_VERSION
+make -C textproc/dart-sass makesum pub-deps makesum   # on FreeBSD, lang/dart installed
+python3 tools/sass-info.py verify
+```
