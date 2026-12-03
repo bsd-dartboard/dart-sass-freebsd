@@ -103,7 +103,10 @@ jobs:
             FREEBSD_HOST=https://download.FreeBSD.org
             RESOLV_CONF=/etc/resolv.conf
             DISTFILES_CACHE=/usr/local/poudriere/distfiles
-            USE_TMPFS=wrkdir
+            # No tmpfs: on 14.5, testport builds lang/dart too (FreeBSD has
+            # no package of it for 14), and its build directory is larger
+            # than the VM's memory.
+            USE_TMPFS=no
             ALLOW_MAKE_JOBS=yes
             EOF
             poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64 -m http
@@ -244,7 +247,7 @@ jobs:
   testport:
     needs: update
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix:
@@ -252,6 +255,12 @@ jobs:
     env:
       JAIL: ${{ matrix.jail }}
     steps:
+      # Room for building lang/dart in the VM (on 14.5).
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+              /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+
       - uses: actions/download-artifact@v7
         with:
           name: port
@@ -264,6 +273,7 @@ jobs:
           usesh: true
           sync: rsync
           copyback: false
+          mem: 13312
           envs: VERSION JAIL
           cache-after-prepare: true
           cache-after-prepare-key-suffix: ${{ needs.update.outputs.cache_suffix }}
@@ -277,7 +287,10 @@ jobs:
             FREEBSD_HOST=https://download.FreeBSD.org
             RESOLV_CONF=/etc/resolv.conf
             DISTFILES_CACHE=/usr/local/poudriere/distfiles
-            USE_TMPFS=wrkdir
+            # No tmpfs: on 14.5, testport builds lang/dart too (FreeBSD has
+            # no package of it for 14), and its build directory is larger
+            # than the VM's memory.
+            USE_TMPFS=no
             ALLOW_MAKE_JOBS=yes
             EOF
             poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64 -m http
@@ -292,13 +305,26 @@ jobs:
             poudriere ports -c -p ci -m null -M "$HOME/ports"
 
       - name: poudriere testport (${{ matrix.jail }})
-        timeout-minutes: 90
+        timeout-minutes: 180
         shell: freebsd {0}
         run: |
           set -eu
           t0=$(date +%s)
+          # In the background, with poudriere's latest status line every two
+          # minutes: building a dependency (lang/dart on 14.5, which has no
+          # FreeBSD package for 14) prints nothing for an hour otherwise.
+          poudriere testport -j "$JAIL" -p ci -b latest -o textproc/dart-sass > testport.log 2>&1 &
+          pid=$!
+          n=0
+          while kill -0 $pid 2>/dev/null; do
+            sleep 15
+            n=$((n + 1))
+            if [ $((n % 8)) -eq 0 ] && kill -0 $pid 2>/dev/null; then
+              echo "$(date -u +%H:%M) $(grep -E '^\[[0-9:]+\]' testport.log | tail -1 | cut -c1-120)"
+            fi
+          done
           rc=0
-          poudriere testport -j "$JAIL" -p ci -b latest -o textproc/dart-sass > testport.log 2>&1 || rc=$?
+          wait $pid || rc=$?
           L=$(ls -d /usr/local/poudriere/data/logs/bulk/$JAIL-ci/latest/logs 2>/dev/null || true)
           [ -n "$L" ] && cp "$L"/dart-sass-*.log port-build.log 2>/dev/null || true
           {
@@ -362,7 +388,10 @@ jobs:
             FREEBSD_HOST=https://download.FreeBSD.org
             RESOLV_CONF=/etc/resolv.conf
             DISTFILES_CACHE=/usr/local/poudriere/distfiles
-            USE_TMPFS=wrkdir
+            # No tmpfs: on 14.5, testport builds lang/dart too (FreeBSD has
+            # no package of it for 14), and its build directory is larger
+            # than the VM's memory.
+            USE_TMPFS=no
             ALLOW_MAKE_JOBS=yes
             EOF
             poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64 -m http
