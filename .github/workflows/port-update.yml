@@ -4,7 +4,7 @@
 #
 # update:    tools/sass-info.py sets DISTVERSION and SASS_PROTOCOL_VERSION
 #            (from upstream's Homebrew formula); in a FreeBSD VM,
-#            make makesum pub-deps makesum re-resolves the Dart dependencies,
+#            make pub-deps (between two makesums) re-resolves the Dart dependencies,
 #            portlint runs, and the ports patch is made with git
 #            format-patch against ports main.
 # testport:  poudriere testport in a 15.1 and a 14.5 jail, in parallel, with
@@ -128,14 +128,21 @@ jobs:
           rm -rf "$D" && cp -R textproc/dart-sass "$D"
           mkdir -p "$HOME/distfiles"
           export PORTSDIR=$P DISTDIR=$HOME/distfiles
-          make -C "$D" BATCH=yes makesum pub-deps makesum > pub-deps.log 2>&1 ||
-              { tail -40 pub-deps.log; exit 1; }
-          tail -5 pub-deps.log
+          # Three make runs: make reads Makefile.pubs once, before pub-deps
+          # rewrites it, and runs a target only once per invocation.
+          O=$HOME/out
+          rm -rf "$O" && mkdir -p "$O"
+          { make -C "$D" BATCH=yes makesum &&
+            make -C "$D" BATCH=yes pub-deps &&
+            make -C "$D" BATCH=yes makesum; } > "$O/pub-deps.log" 2>&1 ||
+              { tail -40 "$O/pub-deps.log"; exit 1; }
+          tail -5 "$O/pub-deps.log"
           make -C "$D" clean > /dev/null
-          cp "$D/Makefile.pubs" "$D/distinfo" textproc/dart-sass/
-          cp "$D/files/pubspec.lock" textproc/dart-sass/files/
-          portlint -AC "$D" > portlint.txt 2>&1 || true
-          cat portlint.txt
+          portlint -AC "$D" > "$O/portlint.txt" 2>&1 || true
+          cat "$O/portlint.txt"
+          # Every VM step starts with a fresh copy of the runner's workspace,
+          # so the next step takes the updated port from here.
+          cp -R "$D" "$O/dart-sass"
 
       # The Bugzilla attachment, made the way tools/fbsd-format-patch.sh
       # does on a FreeBSD machine: a git format-patch against the tip of
@@ -146,6 +153,8 @@ jobs:
         shell: freebsd {0}
         run: |
           set -eu
+          rm -rf textproc/dart-sass && cp -R "$HOME/out/dart-sass" textproc/dart-sass
+          cp "$HOME/out/pub-deps.log" "$HOME/out/portlint.txt" .
           . ./port-info.env
           . "$HOME/tree-info.env"
           # Dependencies that changed: in the new list but not the old one.
@@ -368,12 +377,14 @@ jobs:
         shell: freebsd {0}
         run: |
           set -eu
-          mkdir -p "$HOME/distfiles"
+          # Results go to ~/out: every VM step starts with a fresh copy of
+          # the runner's workspace.
+          mkdir -p "$HOME/distfiles" "$HOME/out"
           export PORTSDIR=$HOME/ports DISTDIR=$HOME/distfiles
           echo "lang/dart: $(pkg query %v dart)"
-          make -C "$HOME/ports/textproc/dart-sass" BATCH=yes install clean > build.log 2>&1 ||
-              { tail -40 build.log; exit 1; }
-          tail -5 build.log
+          make -C "$HOME/ports/textproc/dart-sass" BATCH=yes install clean > "$HOME/out/build.log" 2>&1 ||
+              { tail -40 "$HOME/out/build.log"; exit 1; }
+          tail -5 "$HOME/out/build.log"
 
       - name: Runtime checks
         timeout-minutes: 15
@@ -397,8 +408,8 @@ jobs:
             t0=$(date +%s)
             sass --quiet --no-source-map package/scss/bootstrap.scss bootstrap.css
             echo "Bootstrap $(sed -n 's/.*"version": "\(.*\)".*/\1/p' package/package.json): $(wc -c < bootstrap.css | tr -d ' ') bytes of CSS in $(( $(date +%s) - t0 )) s"
-          ) > runtime.txt 2>&1 || rc=$?
-          cat runtime.txt
+          ) > "$HOME/out/runtime.txt" 2>&1 || rc=$?
+          cat "$HOME/out/runtime.txt"
           exit $rc
 
       - name: sass-spec
@@ -411,19 +422,20 @@ jobs:
           git clone -q https://github.com/sass/sass-spec.git "$S"
           git -C "$S" checkout -q "$spec_rev"
           echo "sass-spec at $(git -C "$S" log -1 --format='%h %cs')"
-          cd "$S" && npm ci --no-audit --no-fund > "$GITHUB_WORKSPACE/npm.log" 2>&1 ||
-              { tail -30 "$GITHUB_WORKSPACE/npm.log"; exit 1; }
+          O=$HOME/out
+          cd "$S" && npm ci --no-audit --no-fund > "$O/npm.log" 2>&1 ||
+              { tail -30 "$O/npm.log"; exit 1; }
           t0=$(date +%s)
           npm run sass-spec -- --command /usr/local/bin/sass --impl dart-sass \
-              < /dev/null > "$GITHUB_WORKSPACE/sass-spec.log" 2>&1 || true
+              < /dev/null > "$O/sass-spec.log" 2>&1 || true
           echo "sass-spec took $(( $(date +%s) - t0 )) s"
-          grep -E '^[0-9]+ runs, ' "$GITHUB_WORKSPACE/sass-spec.log" || tail -20 "$GITHUB_WORKSPACE/sass-spec.log"
+          grep -E '^[0-9]+ runs, ' "$O/sass-spec.log" || tail -20 "$O/sass-spec.log"
 
       - name: Fetch the results
         if: always()
         run: |
           for f in build.log runtime.txt npm.log sass-spec.log; do
-            scp -q "freebsd:$GITHUB_WORKSPACE/$f" . 2>/dev/null || echo "no $f"
+            scp -q "freebsd:out/$f" . 2>/dev/null || echo "no $f"
           done
 
       - name: Compare with the known failures

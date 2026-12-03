@@ -18,7 +18,7 @@ overlay.
    - sets `DISTVERSION`, and `SASS_PROTOCOL_VERSION` from the sass/sass
      revision upstream's Homebrew formula pins for the release
      ([`tools/sass-info.py`](tools/sass-info.py));
-   - re-resolves the Dart dependencies (`make makesum pub-deps makesum`) in a
+   - re-resolves the Dart dependencies (`make pub-deps`, with `makesum`) in a
      FreeBSD VM and checks the lockfile hashes against distinfo;
    - runs `poudriere testport -b latest` in 15.1 and 14.5 jails;
    - installs the port, checks the version and the embedded protocol,
@@ -40,6 +40,10 @@ While the port isn't in the ports tree, the patch is the new-port diff
 
 ```sh
 python3 tools/sass-info.py set 1.108.2   # DISTVERSION, SASS_PROTOCOL_VERSION
-make -C textproc/dart-sass makesum pub-deps makesum   # on FreeBSD, lang/dart installed
+# On FreeBSD, with lang/dart installed; three separate make runs, because
+# one make reads Makefile.pubs only once, before pub-deps rewrites it.
+make -C textproc/dart-sass makesum
+make -C textproc/dart-sass pub-deps
+make -C textproc/dart-sass makesum
 python3 tools/sass-info.py verify
 ```

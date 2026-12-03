@@ -113,8 +113,9 @@ do-test:
 # Maintainer target, like cargo-crates: resolve the dependencies of the
 # release afresh (this needs network access and lang/dart installed) and
 # regenerate files/pubspec.lock and Makefile.pubs. To update the port, set
-# DISTVERSION and SASS_PROTOCOL_VERSION, then run make makesum pub-deps
-# makesum.
+# DISTVERSION and SASS_PROTOCOL_VERSION, then run make makesum, make
+# pub-deps and make makesum again, as three commands (one make reads
+# Makefile.pubs only once).
 pub-deps: patch
 	${RM} ${WRKSRC}/pubspec.lock
 	cd ${WRKSRC} && ${DART_CMD} pub get
