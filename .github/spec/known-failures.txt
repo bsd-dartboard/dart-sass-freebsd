@@ -1,3 +1,33 @@
 # sass-spec tests that fail on FreeBSD for known reasons. A "# reason" line
 # applies to the paths after it. spec-compare.py reports any other failure
 # as new.
+
+# color.to-space conversions (25 of them of far out-of-range colors) whose
+# results differ in the last printed digits. FreeBSD's libm (msun) and glibc differ by up to 1 ULP for pow and a few other functions; upstream's Linux binary matches the expectations, and Dart Sass in JIT mode on FreeBSD fails the same way, so it isn't the native compile.
+spec/core_functions/color/to_space/a98_rgb/oklab/out_of_range/far
+spec/core_functions/color/to_space/a98_rgb/oklch/out_of_range/far
+spec/core_functions/color/to_space/display_p3/a98_rgb/out_of_range/far
+spec/core_functions/color/to_space/hsl/display_p3_linear/out_of_range/far
+spec/core_functions/color/to_space/hsl/lab/out_of_range/far
+spec/core_functions/color/to_space/hsl/lch/out_of_range/far
+spec/core_functions/color/to_space/hsl/oklab/out_of_range/far
+spec/core_functions/color/to_space/hsl/oklch/out_of_range/far
+spec/core_functions/color/to_space/hsl/srgb_linear/out_of_range/far
+spec/core_functions/color/to_space/hsl/xyz/out_of_range/far
+spec/core_functions/color/to_space/hsl/xyz_d50/out_of_range/far
+spec/core_functions/color/to_space/hwb/display_p3_linear/out_of_range/far
+spec/core_functions/color/to_space/hwb/srgb_linear/out_of_range/far
+spec/core_functions/color/to_space/hwb/xyz/out_of_range/far
+spec/core_functions/color/to_space/hwb/xyz_d50/out_of_range/far
+spec/core_functions/color/to_space/lch/hsl/out_of_range/far
+spec/core_functions/color/to_space/lch/hwb/out_of_range/far
+spec/core_functions/color/to_space/lch/rgb/out_of_range/far
+spec/core_functions/color/to_space/oklab/a98_rgb/out_of_range/far
+spec/core_functions/color/to_space/oklab/hwb/alpha/partial
+spec/core_functions/color/to_space/oklab/hwb/alpha/transparent
+spec/core_functions/color/to_space/oklab/rec2020/out_of_range/far
+spec/core_functions/color/to_space/oklch/prophoto_rgb/out_of_range/far
+spec/core_functions/color/to_space/oklch/rec2020/out_of_range/far
+spec/core_functions/color/to_space/rec2020/prophoto_rgb/out_of_range/far
+spec/core_functions/color/to_space/srgb/prophoto_rgb/out_of_range/far
+spec/core_functions/color/to_space/xyz/oklab/out_of_range/far
