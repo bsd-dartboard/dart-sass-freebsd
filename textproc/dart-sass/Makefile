@@ -16,13 +16,10 @@ WWW=		https://sass-lang.com/dart-sass/
 # Dart Sass is MIT. The executable also contains the Dart packages it
 # depends on (BSD3CLAUSE, MIT, and APACHE20 for cli_pkg and retry) and the
 # Dart runtime with the third-party code it links: BoringSSL (APACHE20),
-# ICU and zlib.
-LICENSE=	APACHE20 BSD3CLAUSE ICU MIT ZLIB
+# ICU (Unicode-3.0) and zlib.
+LICENSE=	APACHE20 BSD3CLAUSE MIT Unicode-3.0 ZLIB
 LICENSE_COMB=	multi
-LICENSE_NAME_ICU=	Unicode License V3
-LICENSE_TEXT_ICU=	See https://www.unicode.org/license.txt
 LICENSE_FILE_MIT=	${WRKSRC}/LICENSE
-LICENSE_PERMS_ICU=	dist-mirror dist-sell pkg-mirror pkg-sell auto-accept
 
 ONLY_FOR_ARCHS=	aarch64 amd64
 ONLY_FOR_ARCHS_REASON=	lang/dart is only available on aarch64 and amd64
