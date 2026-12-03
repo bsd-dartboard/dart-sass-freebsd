@@ -56,8 +56,16 @@ jobs:
       spec_rev: ${{ steps.set.outputs.spec_rev }}
       language_rev: ${{ steps.set.outputs.language_rev }}
       sdk_min: ${{ steps.set.outputs.sdk_min }}
+      cache_suffix: ${{ steps.cache.outputs.suffix }}
     steps:
       - uses: actions/checkout@v7
+
+      # A new VM image every month, so the cached packages and the jails'
+      # patch level stay current. The later jobs take it from here, so one
+      # run always uses one image.
+      - name: VM cache key
+        id: cache
+        run: echo "suffix=pkgs-$(date -u +%Y-%m)" | tee -a "$GITHUB_OUTPUT"
 
       - name: Set the version
         id: set
@@ -84,7 +92,7 @@ jobs:
           # they all restore one cached image. lang/dart is only in the
           # latest packages, not quarterly.
           cache-after-prepare: true
-          cache-after-prepare-key-suffix: pkgs-2026-12
+          cache-after-prepare-key-suffix: ${{ steps.cache.outputs.suffix }}
           prepare: |
             sed -i '' 's|/quarterly"|/latest"|' /etc/pkg/FreeBSD.conf
             pkg update -f
@@ -249,7 +257,7 @@ jobs:
           copyback: false
           envs: VERSION JAIL
           cache-after-prepare: true
-          cache-after-prepare-key-suffix: pkgs-2026-12
+          cache-after-prepare-key-suffix: ${{ needs.update.outputs.cache_suffix }}
           prepare: |
             sed -i '' 's|/quarterly"|/latest"|' /etc/pkg/FreeBSD.conf
             pkg update -f
@@ -334,7 +342,7 @@ jobs:
           mem: 8192
           envs: VERSION
           cache-after-prepare: true
-          cache-after-prepare-key-suffix: pkgs-2026-12
+          cache-after-prepare-key-suffix: ${{ needs.update.outputs.cache_suffix }}
           prepare: |
             sed -i '' 's|/quarterly"|/latest"|' /etc/pkg/FreeBSD.conf
             pkg update -f
