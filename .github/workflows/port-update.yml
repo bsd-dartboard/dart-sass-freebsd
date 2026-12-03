@@ -48,7 +48,7 @@ env:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     outputs:
       old_version: ${{ steps.set.outputs.old_version }}
       old_protocol: ${{ steps.set.outputs.old_protocol }}
@@ -80,7 +80,7 @@ jobs:
           git diff --stat
 
       - name: Start the FreeBSD VM
-        timeout-minutes: 60
+        timeout-minutes: 90
         uses: vmactions/freebsd-vm@v1.6.0
         with:
           release: "15.1-zfs"
@@ -108,6 +108,10 @@ jobs:
             # than the VM's memory.
             USE_TMPFS=no
             ALLOW_MAKE_JOBS=yes
+            # The jails only need base: skipping src and lib32 saves about
+            # 400 MB of downloads each, and the VM's network can be slow.
+            NO_SRC=yes
+            NO_LIB32=yes
             EOF
             poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64 -m http
             poudriere jail -c -j 145amd64 -v 14.5-RELEASE -a amd64 -m http
@@ -247,7 +251,7 @@ jobs:
   testport:
     needs: update
     runs-on: ubuntu-latest
-    timeout-minutes: 210
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -266,7 +270,7 @@ jobs:
           name: port
 
       - name: Start the FreeBSD VM
-        timeout-minutes: 60
+        timeout-minutes: 90
         uses: vmactions/freebsd-vm@v1.6.0
         with:
           release: "15.1-zfs"
@@ -292,6 +296,10 @@ jobs:
             # than the VM's memory.
             USE_TMPFS=no
             ALLOW_MAKE_JOBS=yes
+            # The jails only need base: skipping src and lib32 saves about
+            # 400 MB of downloads each, and the VM's network can be slow.
+            NO_SRC=yes
+            NO_LIB32=yes
             EOF
             poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64 -m http
             poudriere jail -c -j 145amd64 -v 14.5-RELEASE -a amd64 -m http
@@ -351,7 +359,7 @@ jobs:
   spec:
     needs: update
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     outputs:
       headline: ${{ steps.compare.outputs.headline }}
       new: ${{ steps.compare.outputs.new }}
@@ -367,7 +375,7 @@ jobs:
           name: port
 
       - name: Start the FreeBSD VM
-        timeout-minutes: 60
+        timeout-minutes: 90
         uses: vmactions/freebsd-vm@v1.6.0
         with:
           release: "15.1-zfs"
@@ -393,6 +401,10 @@ jobs:
             # than the VM's memory.
             USE_TMPFS=no
             ALLOW_MAKE_JOBS=yes
+            # The jails only need base: skipping src and lib32 saves about
+            # 400 MB of downloads each, and the VM's network can be slow.
+            NO_SRC=yes
+            NO_LIB32=yes
             EOF
             poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64 -m http
             poudriere jail -c -j 145amd64 -v 14.5-RELEASE -a amd64 -m http
