@@ -17,15 +17,22 @@ import sys
 def main(log_path, known_path, summary_path):
     with open(log_path, errors='replace') as f:
         log = f.read()
-    known, reason, reasons = [], '', {}
+    # A reason is a block of consecutive comment lines; a test line after it
+    # ends the block, a new comment line after a test line starts a new one.
+    known, reason, reasons, in_comment = [], '', {}, False
     with open(known_path) as f:
         for line in f:
             line = line.strip()
             if line.startswith('#'):
-                reason = line.lstrip('# ')
+                text = line.lstrip('# ')
+                reason = f'{reason} {text}' if in_comment else text
+                in_comment = True
             elif line:
                 known.append(line)
                 reasons[line] = reason
+                in_comment = False
+            else:
+                in_comment = False
     failed = sorted(set(re.findall(r'^(?:Failure|Error): (\S+)$', log, re.M)))
     m = re.search(r'^(\d+) runs, (\d+) passing, (\d+) failures, (\d+) todo, '
                   r'(\d+) ignored, (\d+) errors$', log, re.M)
