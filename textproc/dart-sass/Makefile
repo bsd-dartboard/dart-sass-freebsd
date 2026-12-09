@@ -1,5 +1,5 @@
 PORTNAME=	dart-sass
-DISTVERSION=	1.105.1
+DISTVERSION=	1.109.0
 CATEGORIES=	textproc
 MASTER_SITES=	https://pub.dev/api/archives/
 DISTNAME=	sass-${DISTVERSION}
@@ -35,7 +35,7 @@ CONFLICTS_INSTALL=	rubygem-sass # bin/sass
 # The embedded protocol version is read from spec/EMBEDDED_PROTOCOL_VERSION
 # in the sass/sass repository, at the revision that the upstream Homebrew
 # formula (sass/homebrew-sass, Formula/sass.rb) pins for this release.
-SASS_PROTOCOL_VERSION=	3.3.0
+SASS_PROTOCOL_VERSION=	3.4.0
 
 PUB_CACHE=	${WRKDIR}/pub-cache
 DART_ENV=	HOME=${WRKDIR} PUB_CACHE=${PUB_CACHE} \
