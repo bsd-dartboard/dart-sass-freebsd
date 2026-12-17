@@ -1,5 +1,5 @@
 PORTNAME=	dart-sass
-DISTVERSION=	1.109.0
+DISTVERSION=	2.1.0
 CATEGORIES=	textproc
 MASTER_SITES=	https://pub.dev/api/archives/
 DISTNAME=	sass-${DISTVERSION}
