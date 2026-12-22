@@ -1,6 +1,6 @@
-TIMESTAMP = 1797686835
-SHA256 (dart-pub/sass-2.2.0.tar.gz) = c835ce965a1f36fa8e69c2a94f1ec97339a1f8c968f86aa6ccae203bdc8872e4
-SIZE (dart-pub/sass-2.2.0.tar.gz) = 846299
+TIMESTAMP = 1797952178
+SHA256 (dart-pub/sass-2.3.0.tar.gz) = 5eeea581f194d34c458036ba1e0d901f9415839ded5d463289e17101367b7174
+SIZE (dart-pub/sass-2.3.0.tar.gz) = 846318
 SHA256 (dart-pub/_fe_analyzer_shared-112.0.0.tar.gz) = 382eb47d696a0c17fe583f2542aa5492e0d52573c817d9e3ad626a02844e5a4e
 SIZE (dart-pub/_fe_analyzer_shared-112.0.0.tar.gz) = 835466
 SHA256 (dart-pub/analyzer-14.8.0.tar.gz) = 6efeb296e805e7e4b67d1685193ffb6a34eb39486b16bdfc8e38b31e59ccb946
