@@ -21,9 +21,6 @@ LICENSE=	APACHE20 BSD3CLAUSE MIT Unicode-3.0 ZLIB
 LICENSE_COMB=	multi
 LICENSE_FILE_MIT=	${WRKSRC}/LICENSE
 
-ONLY_FOR_ARCHS=	aarch64 amd64
-ONLY_FOR_ARCHS_REASON=	lang/dart is only available on aarch64 and amd64
-
 BUILD_DEPENDS=	dart:lang/dart
 
 CONFLICTS_INSTALL=	rubygem-sass # bin/sass
