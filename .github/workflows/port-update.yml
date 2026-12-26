@@ -1,6 +1,5 @@
-# Turn a sass release on pub.dev into a textproc/dart-sass update (or, while
-# the port isn't in the ports tree yet, a new version of the new-port diff),
-# tested, as a pull request.
+# Turn a sass release on pub.dev into a tested textproc/dart-sass update, as
+# a pull request.
 #
 # update:    tools/sass-info.py sets DISTVERSION and SASS_PROTOCOL_VERSION
 #            (from upstream's Homebrew formula); in a FreeBSD VM,
@@ -27,7 +26,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: sass version on pub.dev (e.g. 1.108.2)
+        description: sass version on pub.dev (e.g. 2.3.0)
         required: true
 
 permissions:
@@ -41,9 +40,6 @@ concurrency:
 env:
   VERSION: ${{ inputs.version }}
   BRANCH: update/${{ inputs.version }}
-  # The new-port bug, used for the Bugzilla draft while the port isn't in
-  # the ports tree.
-  NEW_PORT_BUG: "299287"
 
 jobs:
   update:
@@ -121,7 +117,7 @@ jobs:
             echo "ports tree: $(git -C "$HOME/ports" log -1 --format='%h %cs')"
             # What the ports tree has, before textproc/dart-sass is copied in.
             {
-              [ -d "$HOME/ports/textproc/dart-sass" ] && echo "in_tree=true" || echo "in_tree=false"
+              echo "tree_sass=$(make -C "$HOME/ports/textproc/dart-sass" -V DISTVERSION)"
               echo "tree_dart=$(make -C "$HOME/ports/lang/dart" -V DISTVERSION)"
             } | tee "$HOME/tree-info.env"
 
@@ -153,8 +149,9 @@ jobs:
 
       # The Bugzilla attachment, made the way tools/fbsd-format-patch.sh
       # does on a FreeBSD machine: a git format-patch against the tip of
-      # ports main (git.FreeBSD.org), committed as the maintainer. While the
-      # port isn't in the tree, it is the new-port diff (with textproc/Makefile).
+      # ports main (git.FreeBSD.org), committed as the maintainer. The repo's
+      # port replaces the tree's wholesale, so keep the two identical apart
+      # from the update itself.
       - name: Ports patch
         timeout-minutes: 20
         shell: freebsd {0}
@@ -171,42 +168,32 @@ jobs:
           {
             echo "pubs_changed=$changed"
             echo "pubs_total=$total"
-            echo "in_tree=$in_tree"
+            echo "tree_sass=$tree_sass"
             echo "tree_dart=$tree_dart"
           } >> port-info.env
-          if [ "$in_tree" = true ]; then
-            {
-              echo "textproc/dart-sass: Update to $VERSION"
-              echo
-              echo "Changes: https://github.com/sass/dart-sass/blob/$VERSION/CHANGELOG.md"
-              echo
-              if [ "$protocol" != "$old_protocol" ]; then
-                echo "- Embedded Sass protocol $old_protocol -> $protocol"
-              fi
-              echo "- Re-resolve the Dart dependencies ($changed of $total changed)"
-            } > commit-msg.txt
-          else
-            { echo "textproc/dart-sass: New port"; echo; cat textproc/dart-sass/pkg-descr; } > commit-msg.txt
-          fi
+          {
+            echo "textproc/dart-sass: Update to $VERSION"
+            echo
+            echo "Changes:	https://github.com/sass/dart-sass/blob/$VERSION/CHANGELOG.md"
+            echo
+            if [ "$protocol" != "$old_protocol" ]; then
+              echo "- Embedded Sass protocol $old_protocol -> $protocol"
+            fi
+            echo "- Re-resolve the Dart dependencies ($changed of $total changed)"
+          } > commit-msg.txt
           cat commit-msg.txt
           W=$HOME/fp
           rm -rf "$W" && mkdir -p "$W/ports" "$W/out"
           git -C "$W/ports" init -q
           git -C "$W/ports" remote add origin https://git.FreeBSD.org/ports.git
           git -C "$W/ports" fetch -q --depth 1 --filter=blob:none origin main
-          git -C "$W/ports" sparse-checkout set --no-cone /textproc/dart-sass/ /textproc/Makefile
+          git -C "$W/ports" sparse-checkout set --no-cone /textproc/dart-sass/
           git -C "$W/ports" checkout -q FETCH_HEAD
           rm -rf "$W/ports/textproc/dart-sass" && cp -R textproc/dart-sass "$W/ports/textproc/dart-sass"
-          if ! grep -q '^    SUBDIR += dart-sass$' "$W/ports/textproc/Makefile"; then
-            LC_ALL=C awk -v n=dart-sass '
-              /^    SUBDIR \+= / && !done && $3 > n { print "    SUBDIR += " n; done = 1 }
-              { print }' "$W/ports/textproc/Makefile" > "$W/Makefile.new"
-            mv "$W/Makefile.new" "$W/ports/textproc/Makefile"
-          fi
           if grep -rlI "$(printf '\r')" "$W/ports/textproc/dart-sass" commit-msg.txt; then
             echo "CR in the port or the commit message" >&2; exit 1
           fi
-          git -C "$W/ports" add -A textproc
+          git -C "$W/ports" add -A textproc/dart-sass
           git -C "$W/ports" -c user.name=Pattems -c user.email=patrick@crandol.com commit -q -F "$PWD/commit-msg.txt"
           git -C "$W/ports" format-patch -q -1 -o "$W/out"
           echo "base=$(git -C "$W/ports" rev-parse --short=12 HEAD~1)" >> port-info.env
@@ -593,31 +580,27 @@ jobs:
             echo
             echo "### Draft for Bugzilla"
             echo
-            if [ "$in_tree" = true ]; then
-              echo "- **Summary:** textproc/dart-sass: Update to $VERSION"
-              echo "- **Attachment:** $patch_line (git format-patch made on FreeBSD)"
-              echo "- **Attachment description:** textproc/dart-sass: Update to $VERSION (git format-patch)"
-              echo
-              echo '```'
-              echo "Update to $VERSION."
-              echo
-              sed -n '3,$p' results/port/commit-msg.txt
-            else
-              echo "- **Bug:** $NEW_PORT_BUG (the port isn't in the tree yet): new attachment, obsoleting the previous diff"
-              echo "- **Attachment:** $patch_line (git format-patch made on FreeBSD, adds the port and its textproc/Makefile entry)"
-              echo "- **Attachment description:** New port textproc/dart-sass $VERSION (git format-patch against main)"
-              echo
-              echo '```'
-              echo "Updated to $VERSION (attached, as a git format-patch against main)."
-              echo
-              echo "- Embedded Sass protocol: $proto_line"
-              echo "- Dart dependencies re-resolved: $pubs_changed of $pubs_total changed"
+            echo "- **Summary:** textproc/dart-sass: Update to $VERSION"
+            echo "- **Attachment:** $patch_line (git format-patch made on FreeBSD)"
+            echo "- **Attachment description:** textproc/dart-sass: Update to $VERSION (git format-patch)"
+            if [ "$tree_sass" != "$OLD" ]; then
+              echo "- **The tree still has $tree_sass, not $OLD, so this patch also carries the uncommitted update. Attach it to that update's bug, obsoleting the earlier patch, instead of filing a new one.**"
             fi
+            echo "- Before filing, add breaking changes from the changelog that users will notice, and name the direct dependents from current main."
             echo
-            echo "Tested: poudriere testport on 15.1-RELEASE and 14.5-RELEASE amd64,"
-            echo "with lang/dart $tree_dart from the packages ($run_url)."
-            echo "sass-spec at the release's commit, against the installed sass:"
-            echo "$SPEC_HEADLINE" | sed 's/\*\*//g'
+            echo '```'
+            echo "Update to $VERSION."
+            echo
+            echo "Changes https://github.com/sass/dart-sass/blob/$VERSION/CHANGELOG.md"
+            echo
+            echo "- Embedded Sass protocol ${proto_line/ -> / to }"
+            echo "- Dart dependencies re-resolved, $pubs_changed of $pubs_total updated"
+            echo
+            echo "Tested with poudriere testport on 15.1-RELEASE and 14.5-RELEASE amd64,"
+            echo "with lang/dart $tree_dart from the packages"
+            echo "($run_url)."
+            echo "sass-spec at the release's commit, against the installed sass."
+            echo "$SPEC_HEADLINE" | sed 's/\*\*//g; s/: /, /'
             echo "The known failures are listed and explained at"
             echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/main/.github/spec/known-failures.txt"
             echo '```'
